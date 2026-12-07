@@ -374,6 +374,30 @@ static inline void filetime_to_timespec(const FILETIME *ft, struct timespec *ts)
 	ts->tv_nsec = (hnsec % 10000000) * 100;
 }
 
+extern int core_use_change_time;
+
+/*
+ * Fill st_ctim with CreationTime or, if core.useChangeTime is set, with
+ * ChangeTime when it is later than both CreationTime and LastWriteTime.
+ * Reparse points, such as cloud file placeholders, whose ChangeTime moves
+ * when they are pinned, unpinned, hydrated or dehydrated, keep their
+ * CreationTime.
+ */
+static inline void filetimes_to_ctim(const LARGE_INTEGER *change,
+				     const LARGE_INTEGER *creation,
+				     const LARGE_INTEGER *last_write,
+				     DWORD attributes, struct timespec *ts)
+{
+	const LARGE_INTEGER *t = creation;
+
+	if (core_use_change_time &&
+	    !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+	    change->QuadPart > creation->QuadPart &&
+	    change->QuadPart > last_write->QuadPart)
+		t = change;
+	filetime_to_timespec((const FILETIME *)t, ts);
+}
+
 struct mingw_stat {
     _dev_t st_dev;
     _ino_t st_ino;
