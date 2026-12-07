@@ -766,6 +766,24 @@ core.longpaths::
 	(msys, bash, tcl, perl...). Only enable this if you know what you're
 	doing and are prepared to live with a few quirks.
 
+core.useChangeTime::
+	Windows-only: use a file's ChangeTime instead of its CreationTime
+	as its `ctime` when the ChangeTime is later than both the
+	CreationTime and the LastWriteTime, so that Git notices a change
+	that keeps the size and modification time of a file, such as a
+	rewrite with the modification time restored. As on other
+	platforms, metadata-only changes then also make Git re-hash the
+	files, unless `core.trustctime` is false or `core.checkStat` is
+	`minimal`. Reparse points, such as symbolic links and cloud file
+	placeholders (the files in OneDrive folders, for example), keep
+	their CreationTime. Defaults to false.
++
+After this setting changes, Git re-hashes once the files whose
+ChangeTime is the latest time. Git for Windows versions without this
+setting, and other tools such as libgit2, use the CreationTime
+instead: in a worktree shared with them, these files can be re-hashed
+each time one tool reads stat data written by the other.
+
 core.unsetenvvars::
 	Windows-only: comma-separated list of environment variables'
 	names that need to be unset before spawning any other process.
