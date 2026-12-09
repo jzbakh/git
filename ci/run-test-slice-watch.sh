@@ -11,8 +11,9 @@
 set +x
 if test -n "$WATCH_TESTS_FILE"
 then
-	# the same list of test scripts in every tree
-	TESTS=$(cat "$WATCH_TESTS_FILE")
+	# the same list of test scripts in every tree (the file may have
+	# CRLF line endings: "git archive" honors core.autocrlf)
+	TESTS=$(tr -d '\r' <"$WATCH_TESTS_FILE")
 else
 	TESTS=$(cd t && ./helper/test-tool path-utils slice-tests "$1" "$2" t[0-9]*.sh)
 fi
