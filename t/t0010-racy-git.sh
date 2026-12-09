@@ -29,4 +29,35 @@ do
 	'
 done
 
+test_expect_success 'notice a rewrite that keeps size and mtime' '
+	test_config core.useChangeTime true &&
+	echo frotz >rewritten &&
+	test-tool chmtime =1700000000 rewritten &&
+	git update-index --add rewritten &&
+
+	# ctime may only be compared to the second
+	sleep 1 &&
+	echo xyzzy >rewritten &&
+	test-tool chmtime =1700000000 rewritten &&
+	echo "AM rewritten" >expect &&
+	GIT_TEST_FSCACHE=false git status --porcelain rewritten >actual &&
+	test_cmp expect actual &&
+	GIT_TEST_FSCACHE=true git status --porcelain rewritten >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'the FSCache and lstat() agree on ctime' '
+	git init agree &&
+	(
+		cd agree &&
+		git config core.useChangeTime true &&
+		echo frotz >file &&
+		git add file &&
+		# make the ChangeTime the latest time
+		test-tool chmtime =1700000000 file &&
+		GIT_TEST_FSCACHE=true git update-index --refresh &&
+		GIT_TEST_FSCACHE=false git diff-files --quiet
+	)
+'
+
 test_done
