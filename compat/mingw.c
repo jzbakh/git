@@ -325,9 +325,21 @@ static void expose_placeholders(int expose)
 	if (expose) {
 		/* 2: PHCM_EXPOSE_PLACEHOLDERS; negative on errors */
 		previous_mode = RtlSetProcessPlaceholderCompatibilityMode(2);
+		trace2_data_intmax("mingw", NULL, "placeholder_previous_mode",
+				   previous_mode);
 	} else {
 		RtlSetProcessPlaceholderCompatibilityMode(previous_mode);
 		previous_mode = -1;
+	}
+	/* drop!: report the mode that results */
+	{
+		DECLARE_PROC_ADDR(ntdll.dll, CHAR, NTAPI,
+				  RtlQueryProcessPlaceholderCompatibilityMode,
+				  void);
+
+		if (INIT_PROC_ADDR(RtlQueryProcessPlaceholderCompatibilityMode))
+			trace2_data_intmax("mingw", NULL, "placeholder_mode",
+				RtlQueryProcessPlaceholderCompatibilityMode());
 	}
 }
 
