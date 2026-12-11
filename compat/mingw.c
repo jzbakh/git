@@ -314,6 +314,17 @@ int are_long_paths_enabled(void)
  * core.useChangeTime is set, expose placeholders, so that
  * filetimes_to_ctim() keeps their CreationTime in all of them.
  */
+/* drop!: report the mode that results from a change */
+static void report_placeholder_mode(void)
+{
+	DECLARE_PROC_ADDR(ntdll.dll, CHAR, NTAPI,
+			  RtlQueryProcessPlaceholderCompatibilityMode, void);
+
+	if (INIT_PROC_ADDR(RtlQueryProcessPlaceholderCompatibilityMode))
+		trace2_data_intmax("mingw", NULL, "placeholder_mode",
+			RtlQueryProcessPlaceholderCompatibilityMode());
+}
+
 static void expose_placeholders(int expose)
 {
 	DECLARE_PROC_ADDR(ntdll.dll, CHAR, NTAPI,
@@ -327,9 +338,13 @@ static void expose_placeholders(int expose)
 		/* returns the previous mode, or a negative value on errors */
 		previous_mode = RtlSetProcessPlaceholderCompatibilityMode(
 			PHCM_EXPOSE_PLACEHOLDERS);
+		trace2_data_intmax("mingw", NULL, "placeholder_previous_mode",
+				   previous_mode);
+		report_placeholder_mode();
 	} else if (!expose && previous_mode >= 0) {
 		RtlSetProcessPlaceholderCompatibilityMode(previous_mode);
 		previous_mode = -1;
+		report_placeholder_mode();
 	}
 }
 
