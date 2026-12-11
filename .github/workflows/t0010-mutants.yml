@@ -1,0 +1,45 @@
+name: t0010 against wrong ctime rules (drop!)
+
+on: [push]
+
+env:
+  DEVELOPER: 1
+
+jobs:
+  t0010:
+    name: t0010, ${{ matrix.variant }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - as is
+          - as is, GIT_TEST_FSCACHE=1
+          - on by default, GIT_TEST_FSCACHE=1
+          - FSCache ignores the setting
+          - FSCache ignores LastWriteTime
+          - lstat() ignores the setting
+          - lstat() ignores LastWriteTime
+          - FSCache ignores the setting, old test
+    steps:
+    - uses: actions/checkout@v7
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+    - name: change the ctime rule
+      shell: bash
+      run: . /etc/profile && sh ci/t0010-mutate.sh "${{ matrix.variant }}"
+    - name: build
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: . /etc/profile && make -j$NUMBER_OF_PROCESSORS NO_RUST=1 NO_PERL=1 >/dev/null
+    - name: run t0010
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: |
+        . /etc/profile
+        case "${{ matrix.variant }}" in
+        *"old test") runs=10;;
+        *) runs=3;;
+        esac
+        sh ci/t0010-expect.sh "${{ matrix.variant }}" $runs
