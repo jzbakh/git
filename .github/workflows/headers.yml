@@ -1,0 +1,34 @@
+name: header check (drop!)
+
+on: [push]
+
+jobs:
+  headers:
+    name: PHCM constants in the headers (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - name: Windows SDK headers (MSVC builds)
+      shell: pwsh
+      run: |
+        Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include\*\um\winnt.h", "${env:ProgramFiles(x86)}\Windows Kits\10\Include\*\km\ntifs.h" -ErrorAction SilentlyContinue |
+          ForEach-Object { $_.FullName; Select-String -Path $_.FullName -Pattern 'PHCM_|RtlSetProcessPlaceholderCompatibilityMode|FILE_NETWORK_OPEN_INFORMATION|NtQueryFullAttributesFile|RtlDosPathNameToNtPathName_U_WithStatus' | ForEach-Object { "  " + $_.LineNumber + ": " + $_.Line.Trim() } }
+        Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include\*\um\winternl.h" |
+          ForEach-Object { $_.FullName; Select-String -Path $_.FullName -Pattern 'FILE_NETWORK_OPEN_INFORMATION|NtQueryFullAttributesFile|RtlDosPathNameToNtPathName' | ForEach-Object { "  " + $_.LineNumber + ": " + $_.Line.Trim() } }
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+    - name: MinGW-w64 headers (Git for Windows SDK)
+      shell: bash
+      run: |
+        . /etc/profile
+        echo "MSYSTEM=$MSYSTEM"
+        pacman -Q 2>/dev/null | grep -i -E 'headers|crt' || true
+        for d in /ucrt64/include /mingw64/include /clang64/include
+        do
+          test -d $d || continue
+          echo "== $d"
+          grep -n -r -E 'PHCM_|RtlSetProcessPlaceholderCompatibilityMode|FILE_NETWORK_OPEN_INFORMATION;|NtQueryFullAttributesFile|RtlDosPathNameToNtPathName_U_WithStatus' $d/winnt.h $d/winternl.h $d/ddk/ntifs.h 2>/dev/null | head -20
+        done
