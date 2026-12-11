@@ -1,0 +1,65 @@
+name: t1092 with and without the setting (drop!)
+
+on: [push]
+
+jobs:
+  build:
+    name: win+Meson build, setting ${{ matrix.variant }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [off, on]
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+    - name: Set up dependencies
+      shell: pwsh
+      run: pip install meson ninja
+    - name: turn core.useChangeTime on by default
+      if: matrix.variant == 'on'
+      shell: bash
+      run: |
+        perl -pi -e 's/^int core_use_change_time;/int core_use_change_time = 1;/' compat/mingw.c
+        perl -pi -e 's/^\tadjust_symlink_flags\(\);/\tadjust_symlink_flags(); expose_placeholders(1);/' compat/mingw.c
+        git diff
+        test "$(git diff --numstat compat/mingw.c | cut -f1)" = 2
+    - name: Setup
+      shell: pwsh
+      run: meson setup build --vsenv -Dbuildtype=release -Dperl=disabled -Dcredential_helpers=wincred
+    - name: Compile
+      shell: pwsh
+      run: meson compile -C build
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: windows-meson-${{ matrix.variant }}
+        path: build
+  test:
+    name: t1092 four times, setting ${{ matrix.variant }} (${{ matrix.part }})
+    runs-on: windows-latest
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [off, on]
+        part: [1, 2, 3, 4, 5]
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+    - name: Set up dependencies
+      shell: pwsh
+      run: pip install meson ninja
+    - name: Download build artifacts
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      with:
+        name: windows-meson-${{ matrix.variant }}
+        path: build
+    - name: t1092
+      shell: bash
+      run: sh ci/t1092-repeat.sh build 4
+    - name: upload the log
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: t1092-${{ matrix.variant }}-${{ matrix.part }}
+        path: ${{ runner.temp }}/t1092.log
