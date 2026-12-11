@@ -1,0 +1,58 @@
+name: lstat and fstat parity 2 (drop!)
+
+on: [push]
+
+jobs:
+  probe:
+    name: parity probe (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            vcvars: vcvars64.bat
+          - os: windows-2025
+            vcvars: vcvars64.bat
+          - os: windows-11-arm
+            vcvars: vcvarsarm64.bat
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - name: system info
+      shell: pwsh
+      run: |
+        (Get-CimInstance Win32_OperatingSystem) | Format-List Caption, Version, BuildNumber, OSArchitecture
+        whoami /groups | Select-String -Pattern "Mandatory Label"
+        Get-Volume | Format-Table -AutoSize DriveLetter, FileSystem, Size
+    - name: build the probe with MSVC
+      shell: pwsh
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+        @("call `"$vs\VC\Auxiliary\Build\${{ matrix.vcvars }}`" >NUL || exit /b 1",
+          'cl /nologo /W3 probe\parity2.c /Fe:parity2.exe || exit /b 1') |
+          Set-Content -Encoding ascii build.bat
+        cmd /c build.bat
+        exit $LASTEXITCODE
+    - name: run the probe
+      shell: pwsh
+      run: |
+        $dir = Join-Path $env:RUNNER_TEMP "p2"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        .\parity2.exe parity2 $dir
+        exit $LASTEXITCODE
+  git-acl:
+    name: Git on files with restrictive ACLs
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+    - name: build Git (this branch)
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: . /etc/profile && make -j$NUMBER_OF_PROCESSORS NO_RUST=1 NO_PERL=1 >/dev/null && git log -2 --format='%h %s'
+    - name: compare with the installed Git
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: . /etc/profile && sh probe/acl-git.sh
