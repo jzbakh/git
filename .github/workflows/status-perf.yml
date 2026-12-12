@@ -1,0 +1,31 @@
+name: git status timings (drop!)
+
+on: [push]
+
+jobs:
+  perf:
+    name: git status on 50000 files, ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7
+      with:
+        ref: 37ca58d2ea74cb79f62ccd025680e96a5a74bea0
+        path: main-build
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+    - name: build this branch and main
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: |
+        make -j$(nproc) NO_RUST=1 NO_PERL=1 git.exe >/dev/null &&
+        make -C main-build -j$(nproc) NO_RUST=1 NO_PERL=1 git.exe >/dev/null &&
+        ./git.exe version && main-build/git.exe version &&
+        git -C main-build log -1 --format=%H
+    - name: time git status
+      shell: bash
+      run: bash ci/status-perf.sh 21
