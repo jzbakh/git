@@ -282,7 +282,7 @@ enum hide_dotfiles_type {
 static enum hide_dotfiles_type hide_dotfiles = HIDE_DOTFILES_DOTGITONLY;
 static char *unset_environment_variables;
 int core_fscache;
-int core_use_change_time;
+int core_use_change_time = 1;
 
 int are_long_paths_enabled(void)
 {
@@ -4775,6 +4775,7 @@ int wmain(int argc, const wchar_t **wargv)
 
 	maybe_redirect_std_handles();
 	adjust_symlink_flags();
+	expose_placeholders(1);
 	fsync_object_files = 1;
 
 	/* determine size of argv and environ conversion buffer */
