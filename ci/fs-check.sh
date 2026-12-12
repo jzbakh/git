@@ -3,17 +3,19 @@
 # drop!: on NTFS, ReFS, FAT32 and exFAT volumes and on an SMB share,
 # check that this branch with core.useChangeTime off computes the same
 # stat data as main, and that with the setting on the FSCache and
-# lstat() agree; show what Git sees of a rewrite that keeps size and
-# mtime; run t0010 with this branch and with main. Not part of Git.
+# lstat() agree, to the nanosecond; show what Git sees of a rewrite
+# that keeps size and mtime; on NTFS and ReFS, run t0010 with this
+# branch and with main. Not part of Git.
 #
-export MSYS2_ARG_CONV_EXCL='*'
 ws=$(cygpath -u "$GITHUB_WORKSPACE")
 NEW="$ws/git.exe"
 OLD="$ws/main-build/git.exe"
 TT="$ws/t/helper/test-tool.exe"
 export GIT_CONFIG_NOSYSTEM=1 HOME="$(cygpath -u "$RUNNER_TEMP")/fs-home"
 unset GIT_TEST_FSCACHE
-mkdir -p "$HOME" || exit 1
+mkdir -p "$HOME" &&
+# FAT32 and exFAT do not record owners
+printf '[safe]\n\tdirectory = *\n' >"$HOME/.gitconfig" || exit 1
 fail=
 
 note () {
@@ -26,8 +28,20 @@ entry () {
 	sed -n "/^$2\$/,/flags/p" "$1" | sed 1d | tr -s ' \t\n' ' '
 }
 
+# refresh the index with full precision: <git> <FSCache> [<options>]
+refresh () {
+	local git=$1 fsc=$2
+	shift 2
+	GIT_TEST_FSCACHE=$fsc "$git" -c core.useNanosec=true "$@" \
+		update-index -q --really-refresh
+}
+
+same () {
+	"$NEW" diff --no-index --quiet "$1" "$2"
+}
+
 check_volume () {
-	local d=$1 fs=$2 root=/$1/fscheck fsc s c
+	local d=$1 fs=$2 root=/$1/fscheck fsc s c mt
 	echo "::group::$fs (/$d)"
 	if ! test -d /$d/
 	then
@@ -42,11 +56,13 @@ check_volume () {
 	mkdir sub && echo sub >sub/f && : >empty &&
 	"$OLD" add . &&
 	"$OLD" -c user.name=t -c user.email=t@example.com commit -qm files &&
+	# Git compares ctime to the second by default
+	sleep 2 &&
 	# metadata-only changes: f1 made read-only, an attribute of f2 set
 	# and cleared, the mtime of f3 set back
-	attrib +R "$(cygpath -w f1)" >/dev/null &&
-	attrib +R "$(cygpath -w f2)" >/dev/null &&
-	attrib -R "$(cygpath -w f2)" >/dev/null &&
+	MSYS2_ARG_CONV_EXCL='*' attrib +R f1 &&
+	MSYS2_ARG_CONV_EXCL='*' attrib +R f2 &&
+	MSYS2_ARG_CONV_EXCL='*' attrib -R f2 &&
 	"$TT" chmtime =1700000000 f3 || {
 		note "$fs: setup failed"
 		echo "::endgroup::"
@@ -58,11 +74,12 @@ check_volume () {
 
 	for fsc in false true
 	do
-		GIT_TEST_FSCACHE=$fsc "$OLD" update-index -q --really-refresh
-		"$NEW" ls-files --debug >"$root/main-$fsc.txt"
-		GIT_TEST_FSCACHE=$fsc "$NEW" update-index -q --really-refresh
-		"$NEW" ls-files --debug >"$root/off-$fsc.txt"
-		if "$NEW" diff --no-index --quiet "$root/main-$fsc.txt" "$root/off-$fsc.txt"
+		refresh "$OLD" $fsc &&
+		"$NEW" ls-files --debug >"$root/main-$fsc.txt" &&
+		refresh "$NEW" $fsc &&
+		"$NEW" ls-files --debug >"$root/off-$fsc.txt" ||
+		note "$fs: refresh failed"
+		if same "$root/main-$fsc.txt" "$root/off-$fsc.txt"
 		then
 			echo "setting off, FSCache $fsc: same stat data as main"
 		else
@@ -71,17 +88,17 @@ check_volume () {
 				"$root/off-$fsc.txt" | head -n 40
 		fi
 	done
-	"$NEW" diff --no-index --quiet "$root/main-false.txt" "$root/main-true.txt" &&
+	same "$root/main-false.txt" "$root/main-true.txt" &&
 	echo "main: the FSCache and lstat() agree" ||
 	echo "main: the FSCache and lstat() disagree"
 
 	for fsc in true false
 	do
-		GIT_TEST_FSCACHE=$fsc "$NEW" -c core.useChangeTime=true \
-			update-index -q --really-refresh
-		"$NEW" ls-files --debug >"$root/on-$fsc.txt"
+		refresh "$NEW" $fsc -c core.useChangeTime=true &&
+		"$NEW" ls-files --debug >"$root/on-$fsc.txt" ||
+		note "$fs: refresh failed"
 	done
-	if "$NEW" diff --no-index --quiet "$root/on-true.txt" "$root/on-false.txt"
+	if same "$root/on-true.txt" "$root/on-false.txt"
 	then
 		echo "setting on: the FSCache and lstat() agree"
 	else
@@ -96,8 +113,8 @@ check_volume () {
 	done
 
 	# a rewrite that keeps size and mtime, as in the issue
-	mt=$("$TT" chmtime --get f4)
-	sleep 1
+	mt=$("$TT" chmtime --get f4) &&
+	sleep 2 &&
 	echo "FILE 4" >f4 && "$TT" chmtime =$mt f4 &&
 	sleep 12 || note "$fs: rewrite failed"
 	for s in false true
@@ -112,7 +129,9 @@ check_volume () {
 	c=$("$OLD" status --porcelain f4)
 	echo "rewrite of f4, main: [$c]"
 
-	# t0010 with this branch and with main, in a trash directory there
+	# t0010 with this branch and with main, in a trash directory there;
+	# elsewhere the test suite trips over the missing owners
+	case $fs in NTFS|ReFS) ;; *) cd "$ws"; echo "::endgroup::"; return;; esac
 	for fsc in false true
 	do
 		(
@@ -121,6 +140,7 @@ check_volume () {
 				--root="/$d/t0010-new-$fsc" >"$root/new-$fsc.out" 2>&1
 		)
 		echo "t0010 of this branch, FSCache $fsc: exit $?;" \
+		     $(grep -c '^ok' "$root/new-$fsc.out") ok, \
 		     $(grep '^not ok' "$root/new-$fsc.out" | cut -c1-60)
 		(
 			cd "$ws/main-build/t" &&
@@ -128,8 +148,10 @@ check_volume () {
 				--root="/$d/t0010-main-$fsc" >"$root/main-$fsc.out" 2>&1
 		)
 		echo "t0010 of main, FSCache $fsc: exit $?;" \
+		     $(grep -c '^ok' "$root/main-$fsc.out") ok, \
 		     $(grep '^not ok' "$root/main-$fsc.out" | cut -c1-60)
 	done
+	grep -q '^ok' "$root/new-false.out" || tail -n 20 "$root/new-false.out"
 	cd "$ws"
 	echo "::endgroup::"
 }
