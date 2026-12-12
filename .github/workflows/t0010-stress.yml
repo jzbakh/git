@@ -1,0 +1,41 @@
+name: t0010 stress (drop!)
+
+on: [push]
+
+jobs:
+  stress:
+    name: t0010 fifty times, ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            arch: x86_64
+            flavor: minimal
+          - os: windows-2025
+            arch: x86_64
+            flavor: minimal
+          - os: windows-11-arm
+            arch: aarch64
+            flavor: full
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+      with:
+        flavor: ${{ matrix.flavor }}
+        architecture: ${{ matrix.arch }}
+    - name: build
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: |
+        case "$MSYSTEM" in CLANG*) CC=clang;; *) CC=gcc;; esac
+        echo "MSYSTEM=$MSYSTEM CC=$CC"
+        make -j$(nproc) CC=$CC NO_RUST=1 NO_PERL=1 all >/dev/null
+        ./git.exe version --build-options | grep -E '^(git version|cpu)'
+    - name: t0010, fifty times without and with the FSCache
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: sh ci/t0010-stress.sh 50
