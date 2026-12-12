@@ -1,0 +1,35 @@
+name: file systems (drop!)
+
+on: [push]
+
+jobs:
+  fs:
+    name: NTFS, ReFS, FAT32, exFAT, SMB, ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7
+      with:
+        ref: 37ca58d2ea74cb79f62ccd025680e96a5a74bea0
+        path: main-build
+    - name: create the volumes and the SMB share
+      shell: pwsh
+      run: ./ci/mkvolumes.ps1
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+    - name: build this branch and main
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: |
+        make -j$(nproc) NO_RUST=1 NO_PERL=1 all >/dev/null &&
+        make -C main-build -j$(nproc) NO_RUST=1 NO_PERL=1 all >/dev/null &&
+        git -C main-build log -1 --format=%H
+    - name: stat data on each file system
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: bash ci/fs-check.sh
