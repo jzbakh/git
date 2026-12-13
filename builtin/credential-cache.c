@@ -10,9 +10,27 @@
 
 #include "unix-socket.h"
 #include "run-command.h"
+#include "credential-cache-debug.h"
 
 #define FLAG_SPAWN 0x1
 #define FLAG_RELAY 0x2
+
+/* drop!: the watchdog of the exchange in progress */
+static struct cc_watchdog cc_wd;
+
+/*
+ * drop!: with GIT_TEST_CC_OLD_CLIENT, talk to the daemon as before the
+ * fix (no empty line at the end of the request, a blocking read without
+ * waiting in select() first), to compare both in the same build.
+ */
+static int cc_old_client(void)
+{
+	static int old = -1;
+
+	if (old < 0)
+		old = git_env_bool("GIT_TEST_CC_OLD_CLIENT", 0);
+	return old;
+}
 
 #ifdef GIT_WINDOWS_NATIVE
 
@@ -47,6 +65,7 @@ static void wait_for_daemon(int fd)
 		/* readable, or an error that the read will report */
 		if (select(0, &fds, NULL, NULL, &tv))
 			return;
+		CC_TRACE("client/wait-timeout", 1);
 	}
 }
 
@@ -70,22 +89,42 @@ static void wait_for_daemon(int fd UNUSED)
 
 static int send_request(const char *socket, const struct strbuf *out)
 {
-	int got_data = 0;
-	int fd = unix_stream_connect(socket, 0);
+	int got_data = 0, rc, reads = 0;
+	int fd;
 
-	if (fd < 0)
+	cc_watchdog_start(&cc_wd, "client", 1);
+	cc_watchdog_set(&cc_wd, -1, CC_STEP_CONNECT);
+	fd = unix_stream_connect(socket, 0);
+	CC_TRACE("client/connect", fd < 0 ? -errno : fd);
+	if (fd < 0) {
+		cc_watchdog_stop(&cc_wd);
 		return -1;
+	}
 
-	if (write_in_full(fd, out->buf, out->len) < 0)
+	cc_watchdog_set(&cc_wd, fd, CC_STEP_WRITE);
+	rc = write_in_full(fd, out->buf, out->len);
+	CC_TRACE("client/write", rc < 0 ? -errno : rc);
+	if (rc < 0)
 		die_errno("unable to write to cache daemon");
-	shutdown(fd, SHUT_WR);
+	cc_watchdog_set(&cc_wd, fd, CC_STEP_SHUTDOWN);
+	rc = shutdown(fd, SHUT_WR);
+	CC_TRACE("client/shutdown", rc < 0 ? -errno : rc);
 
 	while (1) {
 		char in[1024];
 		int r;
 
-		wait_for_daemon(fd);
-		r = xread(fd, in, sizeof(in));
+		if (!cc_old_client()) {
+			cc_watchdog_set(&cc_wd, fd, CC_STEP_WAIT);
+			wait_for_daemon(fd);
+		}
+		cc_watchdog_set(&cc_wd, fd, CC_STEP_READ);
+		CC_TRACE("client/read-begin", ++reads);
+		if (cc_old_client())
+			r = read_in_full(fd, in, sizeof(in));
+		else
+			r = xread(fd, in, sizeof(in));
+		CC_TRACE("client/read", r < 0 ? -errno : r);
 		if (r == 0 || (r < 0 && connection_closed(errno)))
 			break;
 		if (r < 0)
@@ -93,7 +132,9 @@ static int send_request(const char *socket, const struct strbuf *out)
 		write_or_die(1, in, r);
 		got_data = 1;
 	}
-	close(fd);
+	cc_watchdog_stop(&cc_wd);
+	rc = close(fd);
+	CC_TRACE("client/close", rc < 0 ? -errno : rc);
 	return got_data;
 }
 
@@ -112,7 +153,9 @@ static void spawn_daemon(const char *socket)
 
 	if (start_command(&daemon))
 		die_errno("unable to start cache daemon");
+	CC_TRACE("client/spawn-pid", daemon.pid);
 	r = read_in_full(daemon.out, buf, sizeof(buf));
+	CC_TRACE("client/spawn-read", r < 0 ? -errno : r);
 	if (r < 0)
 		die_errno("unable to read result code from cache daemon");
 	if (r != 3 || memcmp(buf, "ok\n", 3))
@@ -127,6 +170,9 @@ static void do_cache(const char *socket, const char *action, int timeout,
 {
 	struct strbuf buf = STRBUF_INIT;
 
+	trace2_data_string("cc-debug", NULL, "client/action", action);
+	trace2_data_string("cc-debug", NULL, "client/socket", socket);
+	CC_TRACE("client/old", cc_old_client());
 	strbuf_addf(&buf, "action=%s\n", action);
 	strbuf_addf(&buf, "timeout=%d\n", timeout);
 	if (flags & FLAG_RELAY) {
@@ -140,9 +186,11 @@ static void do_cache(const char *socket, const char *action, int timeout,
 	 * Windows' AF_UNIX sockets can fail to report to a read that is
 	 * already waiting.
 	 */
-	strbuf_complete_line(&buf);
-	if (buf.buf[buf.len - 2] != '\n')
-		strbuf_addch(&buf, '\n');
+	if (!cc_old_client()) {
+		strbuf_complete_line(&buf);
+		if (buf.buf[buf.len - 2] != '\n')
+			strbuf_addch(&buf, '\n');
+	}
 
 	if (send_request(socket, &buf) < 0) {
 		if (connection_fatally_broken(errno))

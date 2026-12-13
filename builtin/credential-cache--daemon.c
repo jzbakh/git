@@ -11,6 +11,10 @@
 #include "tempfile.h"
 #include "credential.h"
 #include "unix-socket.h"
+#include "credential-cache-debug.h"
+
+/* drop!: the watchdog of the client being served */
+static struct cc_watchdog ccd_wd;
 
 struct credential_cache_entry {
 	struct credential item;
@@ -128,8 +132,13 @@ static void serve_one_client(FILE *in, FILE *out)
 	struct credential c = CREDENTIAL_INIT;
 	struct strbuf action = STRBUF_INIT;
 	int timeout = -1;
+	int rc;
 
-	if (read_request(in, &c, &action, &timeout) < 0)
+	rc = read_request(in, &c, &action, &timeout);
+	cc_watchdog_set(&ccd_wd, -1, CC_STEP_SERVE);
+	trace2_data_string("cc-debug", NULL, "daemon/action", action.buf);
+	CC_TRACE("daemon/read-request", rc);
+	if (rc < 0)
 		/* ignore error */ ;
 	else if (!strcmp(action.buf, "get")) {
 		struct credential_cache_entry *e = lookup_credential(&c);
@@ -163,6 +172,7 @@ static void serve_one_client(FILE *in, FILE *out)
 		 * process actually ends, which closes the socket and gives
 		 * them EOF.
 		 */
+		CC_TRACE("daemon/exit", 0);
 		exit(0);
 	}
 	else if (!strcmp(action.buf, "erase"))
@@ -177,6 +187,7 @@ static void serve_one_client(FILE *in, FILE *out)
 		else {
 			remove_credential(&c, 0);
 			cache_credential(&c, timeout);
+			CC_TRACE("daemon/stored", entries_nr);
 		}
 	}
 	else
@@ -190,29 +201,36 @@ static int serve_cache_loop(int fd)
 {
 	struct pollfd pfd;
 	timestamp_t wakeup;
+	int rc;
 
 	wakeup = check_expirations();
+	CC_TRACE("daemon/wakeup", wakeup);
 	if (!wakeup)
 		return 0;
 
 	pfd.fd = fd;
 	pfd.events = POLLIN;
-	if (poll(&pfd, 1, 1000 * wakeup) < 0) {
+	rc = poll(&pfd, 1, 1000 * wakeup);
+	CC_TRACE("daemon/poll", rc < 0 ? -errno : rc);
+	if (rc < 0) {
 		if (errno != EINTR)
 			die_errno("poll failed");
 		return 1;
 	}
+	CC_TRACE("daemon/revents", pfd.revents);
 
 	if (pfd.revents & POLLIN) {
 		int client, client2;
 		FILE *in, *out;
 
 		client = accept(fd, NULL, NULL);
+		CC_TRACE("daemon/accept", client < 0 ? -errno : client);
 		if (client < 0) {
 			warning_errno("accept failed");
 			return 1;
 		}
 		client2 = dup(client);
+		CC_TRACE("daemon/dup", client2 < 0 ? -errno : client2);
 		if (client2 < 0) {
 			warning_errno("dup failed");
 			close(client);
@@ -221,9 +239,14 @@ static int serve_cache_loop(int fd)
 
 		in = xfdopen(client, "r");
 		out = xfdopen(client2, "w");
+		cc_watchdog_start(&ccd_wd, "daemon", 2);
+		cc_watchdog_set(&ccd_wd, client, CC_STEP_REQUEST);
 		serve_one_client(in, out);
-		fclose(in);
-		fclose(out);
+		cc_watchdog_stop(&ccd_wd);
+		rc = fclose(in);
+		CC_TRACE("daemon/fclose-in", rc < 0 ? -errno : rc);
+		rc = fclose(out);
+		CC_TRACE("daemon/fclose-out", rc < 0 ? -errno : rc);
 	}
 	return 1;
 }
