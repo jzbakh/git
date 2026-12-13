@@ -42,7 +42,7 @@ jobs:
         do
           ldd $d/git.exe out/new/test-tool.exe |
           sed -n 's|.* => \(/[^ ]*\) (.*|\1|p' | grep -vi 'system32\|/windows/' |
-          sort -u | xargs -r cp -t $d || exit 1
+          while read f; do cp -f "$f" $d/ || exit 1; done || exit 1
         done &&
         cp projfs.exe cfattr.exe probe/fs-probe.sh out/ &&
         ls -l out out/new out/main &&
