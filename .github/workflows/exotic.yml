@@ -1,0 +1,211 @@
+name: other file systems (drop!)
+
+on: [push]
+
+env:
+  FS_NEW: ${{ github.workspace }}\out\new\git.exe
+  FS_OLD: ${{ github.workspace }}\out\main\git.exe
+  FS_TT: ${{ github.workspace }}\out\new\test-tool.exe
+
+jobs:
+  build:
+    name: build this branch, main and the tools
+    runs-on: windows-2025
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7
+      with:
+        ref: 37ca58d2ea74cb79f62ccd025680e96a5a74bea0
+        path: main-build
+    - name: build the tools with MSVC
+      shell: pwsh
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+        @("call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >NUL || exit /b 1",
+          'cl /nologo /W3 probe\projfs.c /Fe:projfs.exe || exit /b 1',
+          'cl /nologo /W3 probe\cfattr.c /Fe:cfattr.exe || exit /b 1') |
+          Set-Content -Encoding ascii build-tools.bat
+        cmd /c build-tools.bat
+        exit $LASTEXITCODE
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+    - name: build this branch and main
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: |
+        make -j$(nproc) NO_RUST=1 NO_PERL=1 all >/dev/null &&
+        make -C main-build -j$(nproc) NO_RUST=1 NO_PERL=1 all >/dev/null &&
+        mkdir -p out/new out/main &&
+        cp git.exe t/helper/test-tool.exe out/new/ &&
+        cp main-build/git.exe out/main/ &&
+        for d in out/new out/main
+        do
+          ldd $d/git.exe out/new/test-tool.exe |
+          sed -n 's|.* => \(/[a-z0-9]*/bin/[^ ]*\) .*|\1|p' | sort -u |
+          xargs -r cp -t $d || exit 1
+        done &&
+        cp projfs.exe cfattr.exe probe/fs-probe.sh out/ &&
+        ls -l out out/new out/main &&
+        out/new/git.exe version && out/main/git.exe version
+    - uses: actions/upload-artifact@v7
+      with:
+        name: out
+        path: out
+
+  wine:
+    name: Wine
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: out
+        path: out
+    - name: install Wine
+      run: |
+        sudo apt-get update -q &&
+        sudo apt-get install -q -y --no-install-recommends wine wine64 &&
+        wine --version
+    - name: stat data under Wine
+      env:
+        WINEDEBUG: -all
+        WINEDLLOVERRIDES: mscoree,mshtml=
+      run: |
+        mkdir -p bin &&
+        for t in new/git main/git new/test-tool
+        do
+          printf '#!/bin/sh\nexec wine "%s" "$@"\n' "$PWD/out/$t.exe" \
+            >bin/$(echo $t | tr / -) || exit 1
+        done &&
+        printf '#!/bin/sh\nexec wine attrib "$@"\n' >bin/attrib &&
+        printf '#!/bin/sh\nfor a; do :; done\necho "$a"\n' >bin/cygpath &&
+        chmod +x bin/* &&
+        export PATH="$PWD/bin:$PATH" RUNNER_TEMP="$PWD/tmp" &&
+        mkdir -p tmp work &&
+        { wineboot -i >/dev/null 2>&1 || true; } &&
+        new-git version &&
+        FS_NEW=new-git FS_OLD=main-git FS_TT=new-test-tool \
+          bash out/fs-probe.sh Wine "$PWD/work"
+
+  dedup:
+    name: Data Deduplication
+    needs: build
+    runs-on: windows-2025
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: out
+        path: out
+    - name: a deduplicated NTFS volume
+      shell: pwsh
+      run: |
+        Install-WindowsFeature FS-Data-Deduplication | Format-List Success, RestartNeeded, ExitCode
+        $vhd = Join-Path $env:RUNNER_TEMP 'dedup.vhdx'
+        @("create vdisk file=`"$vhd`" maximum=8192 type=expandable",
+          "select vdisk file=`"$vhd`"", "attach vdisk",
+          "create partition primary", "format fs=NTFS quick label=dedup",
+          "assign letter=P") | Set-Content -Encoding ascii dp.txt
+        diskpart /s dp.txt | Select-Object -Last 3
+        Enable-DedupVolume -Volume P: -UsageType Default | Format-List Volume, Enabled
+        Set-DedupVolume -Volume P: -MinimumFileAgeDays 0 -MinimumFileSize 32768
+        @('Start-DedupJob -Volume P: -Type Optimization -Wait | Out-Null',
+          'Get-DedupStatus -Volume P: | Format-List OptimizedFilesCount, InPolicyFilesCount, SavedSpace') |
+          Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP 'hook.ps1')
+    - name: stat data on deduplicated files
+      shell: bash
+      run: |
+        export FS_BIG=1 FS_ATTR="$(cygpath -u "$GITHUB_WORKSPACE")/out/cfattr.exe"
+        export FS_HOOK="powershell -NoProfile -ExecutionPolicy Bypass -File '$(cygpath -w "$RUNNER_TEMP/hook.ps1")'"
+        bash out/fs-probe.sh Dedup /p
+
+  nfs:
+    name: NFS client
+    needs: build
+    runs-on: windows-2025
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: out
+        path: out
+    - name: an NFS share of this machine, mounted as N
+      shell: pwsh
+      run: |
+        Install-WindowsFeature FS-NFS-Service, NFS-Client | Format-List Success, RestartNeeded, ExitCode
+        $dir = Join-Path $env:RUNNER_TEMP 'nfs'
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        icacls $dir /grant 'Everyone:(OI)(CI)F' | Select-Object -Last 1
+        New-NfsShare -Name gitnfs -Path $dir -Permission readwrite -AllowRootAccess $true -EnableAnonymousAccess $true -EnableUnmappedAccess $true -Authentication sys | Format-List Name, Path, IsOnline
+        mount.exe -o anon -o nolock \\localhost\gitnfs N:
+        mount.exe
+    - name: stat data on NFS
+      shell: bash
+      run: bash out/fs-probe.sh NFS /n
+
+  projfs:
+    name: ProjFS
+    needs: build
+    runs-on: windows-2025
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: out
+        path: out
+    - name: enable ProjFS
+      shell: pwsh
+      run: Enable-WindowsOptionalFeature -Online -FeatureName Client-ProjFS -NoRestart | Format-List RestartNeeded
+    - name: stat data on projected files
+      shell: bash
+      run: |
+        base=$(cygpath -u "$RUNNER_TEMP")/projfs &&
+        mkdir -p "$base/src/sub" "$base/v/fscheck/repo" &&
+        (
+          cd "$base/src" &&
+          for i in 1 2 3 4; do echo "file $i" >f$i || exit 1; done &&
+          echo sub >sub/f && : >empty
+        ) &&
+        sleep 2 &&
+        out/projfs.exe "$(cygpath -w "$base/src")" \
+          "$(cygpath -w "$base/v/fscheck/repo")" 900 >"$base/provider.log" 2>&1 &
+        for i in 1 2 3 4 5 6 7 8 9 10
+        do
+          grep -q READY "$base/provider.log" 2>/dev/null && break
+          sleep 1
+        done
+        cat "$base/provider.log"
+        rc=0
+        FS_PRESEEDED=1 FS_ATTR="$(cygpath -u "$GITHUB_WORKSPACE")/out/cfattr.exe" \
+          bash out/fs-probe.sh ProjFS "$base/v" || rc=$?
+        echo "-- provider log"
+        cat "$base/provider.log"
+        exit $rc
+
+  samba:
+    name: Samba (WSL 2)
+    needs: build
+    runs-on: windows-2025
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: out
+        path: out
+    - uses: Vampire/setup-wsl@v5
+      with:
+        distribution: Ubuntu-24.04
+        wsl-version: 2
+        additional-packages: samba
+    - name: start Samba
+      shell: wsl-bash {0}
+      run: |
+        mkdir -p /srv/git && chmod 777 /srv/git &&
+        printf '[global]\nmap to guest = never\nserver min protocol = SMB2\n[git]\npath = /srv/git\nread only = no\nforce user = root\n' >/etc/samba/smb.conf &&
+        printf 'Git3707!pw\nGit3707!pw\n' | smbpasswd -s -a root &&
+        smbd -D && sleep 2 && smbd --version && hostname -I
+    - name: map the share as Y
+      shell: pwsh
+      run: |
+        $ip = (wsl hostname -I).Trim().Split(' ')[0]
+        net use Y: "\\$ip\git" /user:root 'Git3707!pw'
+        Get-SmbConnection | Format-List ServerName, ShareName, Dialect
+    - name: stat data on Samba
+      shell: bash
+      run: bash out/fs-probe.sh Samba /y
