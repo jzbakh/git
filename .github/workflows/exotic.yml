@@ -83,7 +83,8 @@ jobs:
         export PATH="$PWD/bin:$PATH" RUNNER_TEMP="$PWD/tmp" &&
         mkdir -p tmp work &&
         { wineboot -i >/dev/null 2>&1 || true; } &&
-        new-git version &&
+        { WINEDEBUG=err+all,fixme-all main-git version || echo "main: exit $?"; } &&
+        { WINEDEBUG=err+all,fixme-all new-git version || echo "this branch: exit $?"; } &&
         FS_NEW=new-git FS_OLD=main-git FS_TT=new-test-tool \
           bash out/fs-probe.sh Wine "$PWD/work"
 
@@ -134,7 +135,9 @@ jobs:
         $dir = Join-Path $env:RUNNER_TEMP 'nfs'
         New-Item -ItemType Directory -Force $dir | Out-Null
         icacls $dir /grant 'Everyone:(OI)(CI)F' | Select-Object -Last 1
-        New-NfsShare -Name gitnfs -Path $dir -Permission readwrite -AllowRootAccess $true -EnableAnonymousAccess $true -EnableUnmappedAccess $true -Authentication sys | Format-List Name, Path, IsOnline
+        nfsshare.exe gitnfs=$dir -o rw -o anon=yes -o unmapped=yes -o root
+        nfsshare.exe gitnfs
+        Get-NfsShare | Format-List Name, Path, IsOnline, AnonymousAccess, UnmappedUserAccess
         mount.exe -o anon -o nolock \\localhost\gitnfs N:
         mount.exe
     - name: stat data on NFS
@@ -156,14 +159,14 @@ jobs:
     - name: stat data on projected files
       shell: bash
       run: |
-        base=$(cygpath -u "$RUNNER_TEMP")/projfs &&
+        base=$(cygpath -u "$RUNNER_TEMP")/projfs
         mkdir -p "$base/src/sub" "$base/v/fscheck/repo" &&
         (
           cd "$base/src" &&
           for i in 1 2 3 4; do echo "file $i" >f$i || exit 1; done &&
           echo sub >sub/f && : >empty
-        ) &&
-        sleep 2 &&
+        )
+        sleep 2
         out/projfs.exe "$(cygpath -w "$base/src")" \
           "$(cygpath -w "$base/v/fscheck/repo")" 900 >"$base/provider.log" 2>&1 &
         for i in 1 2 3 4 5 6 7 8 9 10
@@ -208,4 +211,7 @@ jobs:
         Get-SmbConnection | Format-List ServerName, ShareName, Dialect
     - name: stat data on Samba
       shell: bash
-      run: bash out/fs-probe.sh Samba /y
+      run: |
+        # WSL stops an idle distribution, and Samba with it
+        wsl sleep 3000 &
+        bash out/fs-probe.sh Samba /y
