@@ -53,6 +53,7 @@ jobs:
         path: out
 
   wine:
+    if: false
     name: Wine
     needs: build
     runs-on: ubuntu-24.04
@@ -89,6 +90,7 @@ jobs:
           bash out/fs-probe.sh Wine "$PWD/work"
 
   dedup:
+    if: false
     name: Data Deduplication
     needs: build
     runs-on: windows-2025
@@ -135,7 +137,8 @@ jobs:
         $dir = Join-Path $env:RUNNER_TEMP 'nfs'
         New-Item -ItemType Directory -Force $dir | Out-Null
         icacls $dir /grant 'Everyone:(OI)(CI)F' | Select-Object -Last 1
-        nfsshare.exe gitnfs=$dir -o rw anon=yes unmapped=yes
+        icacls $dir /grant 'ANONYMOUS LOGON:(OI)(CI)F' | Select-Object -Last 1
+        nfsshare.exe gitnfs=$dir -o rw anon=yes
         if ($LASTEXITCODE -ne 0) {
           New-NfsShare -Name gitnfs -Path $dir -Permission readwrite -EnableAnonymousAccess $true
         }
@@ -143,11 +146,13 @@ jobs:
         Get-NfsShare | Format-List Name, Path, IsOnline, AnonymousAccess, UnmappedUserAccess
         mount.exe -o anon -o nolock \\localhost\gitnfs N:
         mount.exe
+        Set-Content N:\probe.txt hello; Get-ChildItem N:\ | Format-Table Name, Length
     - name: stat data on NFS
       shell: bash
       run: bash out/fs-probe.sh NFS /n
 
   projfs:
+    if: false
     name: ProjFS
     needs: build
     runs-on: windows-2025
@@ -186,6 +191,7 @@ jobs:
         exit $rc
 
   samba:
+    if: false
     name: Samba (WSL 2)
     needs: build
     runs-on: windows-2025
