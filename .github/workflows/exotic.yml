@@ -41,8 +41,8 @@ jobs:
         for d in out/new out/main
         do
           ldd $d/git.exe out/new/test-tool.exe |
-          sed -n 's|.* => \(/[a-z0-9]*/bin/[^ ]*\) .*|\1|p' | sort -u |
-          xargs -r cp -t $d || exit 1
+          sed -n 's|.* => \(/[^ ]*\) (.*|\1|p' | grep -vi '/windows/' |
+          sort -u | xargs -r cp -t $d || exit 1
         done &&
         cp projfs.exe cfattr.exe probe/fs-probe.sh out/ &&
         ls -l out out/new out/main &&
@@ -135,7 +135,10 @@ jobs:
         $dir = Join-Path $env:RUNNER_TEMP 'nfs'
         New-Item -ItemType Directory -Force $dir | Out-Null
         icacls $dir /grant 'Everyone:(OI)(CI)F' | Select-Object -Last 1
-        nfsshare.exe gitnfs=$dir -o rw -o anon=yes -o unmapped=yes -o root
+        nfsshare.exe gitnfs=$dir -o rw anon=yes unmapped=yes
+        if ($LASTEXITCODE -ne 0) {
+          New-NfsShare -Name gitnfs -Path $dir -Permission readwrite -EnableAnonymousAccess $true
+        }
         nfsshare.exe gitnfs
         Get-NfsShare | Format-List Name, Path, IsOnline, AnonymousAccess, UnmappedUserAccess
         mount.exe -o anon -o nolock \\localhost\gitnfs N:
