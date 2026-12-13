@@ -26,6 +26,30 @@ static int connection_fatally_broken(int error)
 	return (error != ENOENT) && (error != ENETDOWN) && (error != ECONNREFUSED);
 }
 
+/*
+ * Windows' AF_UNIX sockets can fail to complete a read that is already
+ * waiting when the peer closes the connection, even though the socket
+ * itself knows about it: polling it reports the end of the connection,
+ * and a new read returns 0 at once. Wait in select() until the next
+ * read can complete at once, waking up every second in case select()
+ * misses the end of the connection, too.
+ */
+static void wait_for_daemon(int fd)
+{
+	SOCKET s = (SOCKET)_get_osfhandle(fd);
+
+	for (;;) {
+		fd_set fds;
+		struct timeval tv = { 1, 0 };
+
+		FD_ZERO(&fds);
+		FD_SET(s, &fds);
+		/* readable, or an error that the read will report */
+		if (select(0, &fds, NULL, NULL, &tv))
+			return;
+	}
+}
+
 #else
 
 static int connection_closed(int error)
@@ -36,6 +60,10 @@ static int connection_closed(int error)
 static int connection_fatally_broken(int error)
 {
 	return (error != ENOENT) && (error != ECONNREFUSED);
+}
+
+static void wait_for_daemon(int fd UNUSED)
+{
 }
 
 #endif
@@ -56,7 +84,8 @@ static int send_request(const char *socket, const struct strbuf *out)
 		char in[1024];
 		int r;
 
-		r = read_in_full(fd, in, sizeof(in));
+		wait_for_daemon(fd);
+		r = xread(fd, in, sizeof(in));
 		if (r == 0 || (r < 0 && connection_closed(errno)))
 			break;
 		if (r < 0)
@@ -104,6 +133,16 @@ static void do_cache(const char *socket, const char *action, int timeout,
 		if (strbuf_read(&buf, 0, 0) < 0)
 			die_errno("unable to relay credential");
 	}
+	/*
+	 * End the request with an empty line, unless it already ends with
+	 * one. The daemon stops reading there (see credential_read()), so
+	 * it does not have to wait for the end of the connection, which
+	 * Windows' AF_UNIX sockets can fail to report to a read that is
+	 * already waiting.
+	 */
+	strbuf_complete_line(&buf);
+	if (buf.buf[buf.len - 2] != '\n')
+		strbuf_addch(&buf, '\n');
 
 	if (send_request(socket, &buf) < 0) {
 		if (connection_fatally_broken(errno))
