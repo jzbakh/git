@@ -1,0 +1,24 @@
+name: core.useChangeTime restore check (drop!)
+
+on: [push]
+
+jobs:
+  restore:
+    name: placeholder mode after each way to set core.useChangeTime
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+    - name: build Git (this branch, with the drop! instrumentation)
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: . /etc/profile && make -j$NUMBER_OF_PROCESSORS NO_RUST=1 NO_PERL=1 >/dev/null && git log -3 --format='%h %s'
+    - name: placeholder mode left by each setting
+      shell: bash
+      env:
+        HOME: ${{ runner.workspace }}
+      run: |
+        . /etc/profile
+        export GIT_BUILD="$PWD"
+        sh probe/restore-check.sh
