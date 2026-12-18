@@ -59,7 +59,7 @@ jobs:
         name: windows-artifacts
         path: artifacts
   hunt:
-    name: t0301 in 8 loops on ${{ matrix.os }} (${{ matrix.rep }})
+    name: t0301 in 9 loops on ${{ matrix.os }} (${{ matrix.rep }})
     runs-on: ${{ matrix.os }}
     needs: [windows-build]
     timeout-minutes: 80
@@ -81,7 +81,7 @@ jobs:
     - name: run t0301 for 45 minutes
       shell: bash
       timeout-minutes: 65
-      run: . /etc/profile && sh ci/t0301-hang-hunt.sh 8 45 30
+      run: . /etc/profile && sh ci/t0301-hang-hunt.sh 9 45 30
     - name: upload the results
       if: always()
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

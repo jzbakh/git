@@ -5,10 +5,13 @@
 # usage: ci/t0301-hang-hunt.sh [<loops> [<minutes> [<stall-seconds>]]]
 #
 # Run t0301-credential-cache.sh over and over, in <loops> parallel loops
-# (8 by default), for <minutes> minutes (45 by default), from the top of
-# a built worktree, with the options of the Windows CI jobs. The odd
-# loops use the client as it was before the fix (GIT_TEST_CC_OLD_CLIENT=1),
-# the even loops the fixed client. Every git process writes its Trace2
+# (9 by default), for <minutes> minutes (45 by default), from the top of
+# a built worktree, with the options of the Windows CI jobs. The loops
+# take turns with three clients: loops 1, 4, 7... use the client as it
+# was before the fix (GIT_TEST_CC_OLD_CLIENT=1), loops 2, 5, 8... the
+# fixed client, and loops 3, 6, 9... the fixed client without its wait
+# in select(), that is, with only the empty line at the end of the
+# request (GIT_TEST_CC_NO_WAIT=1). Every git process writes its Trace2
 # events into a directory of its iteration.
 #
 # GIT_TEST_CC_WATCHDOG (90 seconds unless set) arms the watchdog of
@@ -38,7 +41,7 @@
 #                     iteration in which the fixed client only waited for
 #                     more than a second, only events.txt is kept.
 
-loops=${1:-8}
+loops=${1:-9}
 minutes=${2:-45}
 stall=${3:-30}
 kill_after=${HANG_HUNT_KILL_AFTER:-300}
@@ -312,7 +315,8 @@ finish_iteration () {
 	left=$(grep -c . "$it/leftover.txt")
 	st=$(ls "$it" | grep -c '^stalled\.')
 	kl=$(ls "$it" | grep -c '^killed\.')
-	echo "loop=$loop iter=$n old=$old rc=$rc secs=$secs ops=$ops" \
+	echo "loop=$loop iter=$n old=$old nowait=$nowait rc=$rc" \
+	     "secs=$secs ops=$ops" \
 	     "client-watchdog=$cw daemon-watchdog=$dw wait-timeouts=$wt" \
 	     "live=$live leftover=$left stalled=$st killed=$kl" \
 		>>"$results/iterations.txt"
@@ -357,7 +361,8 @@ finish_iteration () {
 
 run_loop () {
 	loop=$1
-	old=$(($loop % 2))
+	old=$(($loop % 3 == 1))
+	nowait=$(($loop % 3 == 0))
 	n=0
 	cd "$top/t" || exit 1
 	while test $(now) -lt $deadline
@@ -367,7 +372,7 @@ run_loop () {
 		mkdir -p "$it/tr2" || exit 1
 		echo $n >"$results/.iter-$loop"
 		start=$(now)
-		GIT_TEST_CC_OLD_CLIENT=$old \
+		GIT_TEST_CC_OLD_CLIENT=$old GIT_TEST_CC_NO_WAIT=$nowait \
 		GIT_TRACE2_EVENT="$(native_path "$it/tr2")" \
 		GIT_TEST_STRESS_STARTED="done" GIT_TEST_STRESS_JOB_NR=$loop \
 			sh ./t0301-credential-cache.sh $opts >"$it/tap.txt" 2>&1
@@ -405,14 +410,15 @@ check_loop () {
 }
 
 summarize () {
-	for old in 1 0
+	for variant in 1:0 0:0 0:1
 	do
-		if test $old = 1
-		then
-			echo "== the old client (GIT_TEST_CC_OLD_CLIENT=1)"
-		else
-			echo "== the fixed client"
-		fi
+		old=${variant%:*}
+		nowait=${variant#*:}
+		case $variant in
+		1:0) echo "== the old client (GIT_TEST_CC_OLD_CLIENT=1)" ;;
+		0:0) echo "== the fixed client" ;;
+		0:1) echo "== the empty line only (GIT_TEST_CC_NO_WAIT=1)" ;;
+		esac
 		n=0 failed=0 ops=0 cwi=0 cwn=0 dwi=0 dwn=0 wti=0 wtn=0
 		lvi=0 lfi=0 sti=0 kli=0
 		while read line
@@ -420,6 +426,7 @@ summarize () {
 			eval "$(echo "$line" |
 				sed -e 's/-/_/g' -e 's/\([a-z_]*\)=/v_\1=/g')"
 			test $v_old = $old || continue
+			test $v_nowait = $nowait || continue
 			n=$(($n + 1))
 			test $v_rc = 0 || failed=$(($failed + 1))
 			ops=$(($ops + $v_ops))
@@ -444,6 +451,24 @@ summarize () {
 		echo "  git did not exit by itself: $lvi (left running: $lfi)"
 		echo
 	done
+
+	# one line per iteration kept, with the steps in which the
+	# watchdogs found the client and the daemon, so that all of them
+	# fit in the log of the job
+	echo "== the iterations kept"
+	for it in "$results"/iter-*
+	do
+		test -d "$it" || continue
+		l=${it##*/iter-}
+		n=${l#*-}
+		l=${l%%-*}
+		line=$(grep "^loop=$l iter=$n " "$results/iterations.txt")
+		steps=$(grep -o '[a-z]*/watchdog-step=[0-9]*' \
+				"$it/events.txt" 2>/dev/null |
+			$sort | uniq -c | tr -s ' ' | tr '\n' ' ')
+		echo "${it##*/}: ${line#loop=* iter=* } | $steps"
+	done
+	echo
 
 	for it in "$results"/iter-*
 	do
@@ -546,4 +571,4 @@ test $running = 0 && wait
 summarize >"$results/summary.txt" 2>&1
 rm -f "$results"/.iter-* "$results"/.key-* "$results"/.since-* \
 	"$results"/.events
-head -n 400 "$results/summary.txt"
+head -n 600 "$results/summary.txt"

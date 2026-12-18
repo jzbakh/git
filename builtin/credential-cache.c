@@ -32,6 +32,21 @@ static int cc_old_client(void)
 	return old;
 }
 
+/*
+ * drop!: with GIT_TEST_CC_NO_WAIT, end the request with an empty line
+ * as the fix does, but read the answer as before the fix (a blocking
+ * read without waiting in select() first), to find out whether the
+ * empty line alone is enough.
+ */
+static int cc_no_wait(void)
+{
+	static int no_wait = -1;
+
+	if (no_wait < 0)
+		no_wait = git_env_bool("GIT_TEST_CC_NO_WAIT", 0);
+	return no_wait;
+}
+
 #ifdef GIT_WINDOWS_NATIVE
 
 static int connection_closed(int error)
@@ -114,13 +129,13 @@ static int send_request(const char *socket, const struct strbuf *out)
 		char in[1024];
 		int r;
 
-		if (!cc_old_client()) {
+		if (!cc_old_client() && !cc_no_wait()) {
 			cc_watchdog_set(&cc_wd, fd, CC_STEP_WAIT);
 			wait_for_daemon(fd);
 		}
 		cc_watchdog_set(&cc_wd, fd, CC_STEP_READ);
 		CC_TRACE("client/read-begin", ++reads);
-		if (cc_old_client())
+		if (cc_old_client() || cc_no_wait())
 			r = read_in_full(fd, in, sizeof(in));
 		else
 			r = xread(fd, in, sizeof(in));
@@ -173,6 +188,7 @@ static void do_cache(const char *socket, const char *action, int timeout,
 	trace2_data_string("cc-debug", NULL, "client/action", action);
 	trace2_data_string("cc-debug", NULL, "client/socket", socket);
 	CC_TRACE("client/old", cc_old_client());
+	CC_TRACE("client/no-wait", cc_no_wait());
 	strbuf_addf(&buf, "action=%s\n", action);
 	strbuf_addf(&buf, "timeout=%d\n", timeout);
 	if (flags & FLAG_RELAY) {
